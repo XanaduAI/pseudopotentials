@@ -1,6 +1,5 @@
 import numpy as np
 import itertools   
-from scipy import integrate
 from utils import Ps
 norm = np.linalg.norm
 
@@ -37,9 +36,15 @@ class error_X2n_X:
         # self.bmin2 = np.min([norm(bi) for bi in self.recip_bv])
         # assert abs(self.bmin2 - self.bmin) < 1e-6 #comment this out and you will see the assert goes thru --> The two nonorthogonal case studies have bmin = min ||b_i||    
         self.mcG = self.G_lattice(self.n_p)
-        self.G_ps = np.array([self.G_p(p) for p in self.mcG])
-        self.G_pnorms = np.array([norm(G_p) for G_p in self.G_ps])
-        self.G_pnormsexps = np.array([np.exp(-nGp**2) for nGp in self.G_pnorms])
+        P = np.asarray(self.mcG, dtype=float)
+        self.G_ps = P @ self.recip_bv
+        #self.G_ps = np.array([self.G_p(p) for p in self.mcG], dtype = float)
+        
+        G2 = np.einsum('ij,ij->i', self.G_ps, self.G_ps)              
+        self.G_pnorms = np.sqrt(G2)                   
+        self.G_pnormsexps = np.exp(-G2)
+        #self.G_pnorms = np.array([norm(G_p) for G_p in self.G_ps])
+        #self.G_pnormsexps = np.array([np.exp(-nGp**2) for nGp in self.G_pnorms])
         self.n_L = np.ceil(np.log2(self.natoms))
         self.natoms_type = len(self.list_atoms)
         self.n_Ltype = np.ceil(np.log2(self.natoms_type))
@@ -88,6 +93,7 @@ class error_X2n_X:
     def f(self, x, y):
         return 1/(x**2 + y**2)
     def Intnquad(self, N0):
+        from scipy import integrate
         return integrate.nquad(self.f, [[1, N0],[1, N0]])[0]
     def sum_1_over_nu_squared_fast(self, N):
         return 4*np.pi*(np.sqrt(3)*N**(1/3)/2 - 1) + 3 - 3/N**(1/3) + 3*self.Intnquad(N**(1/3))
@@ -96,8 +102,11 @@ class error_X2n_X:
         return list(itertools.product(range(-2**(n_p-1)+1, 2**(n_p-1)), repeat = 3))
 
     def G_p(self, p):
-        return np.sum(np.array(p)*self.recip_bv, axis=0)
+        return p@self.recip_bv
+        #This is not correct, only works for diagonal unit cell
+        #return np.sum(np.array(p)*self.recip_bv, axis=0)
 
+    """
     def sum_kloc_over_Gnu(self, n_p):
         mcG = self.mcG if n_p == self.n_p else self.G_lattice(n_p)
         integral = 0        
@@ -111,7 +120,47 @@ class error_X2n_X:
                     integral2 += nxt/norm(self.G_p(nu))
         self.sum_kloc_over_Gnu_squared_result = integral2
         return integral
-        
+    """
+    def sum_kloc_over_Gnu(self, n_p):
+        if n_p == self.n_p:
+            Gvec = self.G_ps
+            g = self.G_pnorms
+        else:
+            P = np.asarray(mcG, dtype = float)
+            Gvec = P @ self.recip_bv
+            g = np.linalg.norm(Gvec, axis = 1)
+            
+
+        mask = g>0
+        g = g[mask]
+        g2 = g*g
+
+        reps = np.asarray(self.atoms_rep, dtype=float)
+
+        Is = [self.PP_loc_params[a] for a in self.list_atoms]
+        Z = np.asarray([I["Z_ion"] for I in Is], dtype=float)          
+        r = np.asarray([I["r_loc"] for I in Is], dtype=float)          
+        Cs = np.asarray([I["Cs"] for I in Is], dtype=float) 
+        sqrtpi = np.sqrt(np.pi)
+        D1 = (Cs[:, 0] + 3.0 * Cs[:, 1]) * sqrtpi * r**3 / 2.0         
+        D2 = Cs[:, 1] * sqrtpi * r**5 / 2.0                
+
+        gr = g[None, :] * r[:, None]
+        exp_term = np.exp(-(gr**2) / 2.0)
+
+        poly = (-Z[:, None] + (D1[:, None] - D2[:, None] * g2[None, :]) * g2[None, :])
+
+        k = np.abs(exp_term * poly) 
+
+        invg = 1.0 / g
+        invg2 = invg * invg
+
+        integral  = np.sum(reps[:, None] * k * invg[None, :])
+        integral2 = np.sum(reps[:, None] * k * invg2[None, :])
+
+        self.sum_kloc_over_Gnu_squared_result = integral2
+        return float(integral)
+    
     def sum_kNL_over_Gnu(self, n_p, fast = True):
         mcG = self.mcG if n_p == self.n_p else self.G_lattice(n_p)
         integral = 0
@@ -206,4 +255,3 @@ class error_X2n_X_HGH(error_X2n_X):
         nondiagest2 = nGp3exp2 * nGp2exp2 - np.sum(self.G_pnorms**5 * exps2**2)
         Int2 = 2* a2 * nondiagest2
         return Int0 + Int1 + Int2
-            

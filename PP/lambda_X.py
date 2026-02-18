@@ -50,7 +50,7 @@ class lambda_X:
         if self.material_ortho_lattice:
             self.lambda_T /= 2    
         return self.lambda_T
-    
+    """
     def compute_B_mus(self): 
         B_mus = {}
         for j in range(2, self.n_p+3):
@@ -61,7 +61,33 @@ class lambda_X:
                 mu = int(np.floor(np.log2(np.max(abs(nu)))))+2
                 B_mus[mu].append(nu)
         self.B_mus = B_mus
+    """
+    def compute_B_mus(self): 
+        m = 1 << int(np.asarray(self.n_p).item())   
+        L = 2*m + 1                                 
 
+        # Build all integer triples in one shot: shape (L^3, 3)
+        # indices gives 0..L-1, shift by -m
+        grid = np.indices((L, L, L), dtype=np.int32) - m     
+        P = np.moveaxis(grid, 0, -1).reshape(-1, 3)          
+
+        # Drop the zero vector
+        P = P[np.any(P != 0, axis=1)]
+
+        # maxabs per row
+        maxabs = np.max(np.abs(P), axis=1)                   
+
+        # mu = floor(log2(maxabs)) + 2, but do it without floats via lookup table:
+        # for k>=1: floor(log2(k)) + 2 = (k.bit_length()-1)+2 = k.bit_length()+1
+        lut = np.zeros(m + 1, dtype=np.int16)
+        for k in range(1, m + 1):
+            lut[k] = k.bit_length() + 1                      # maps 1..m -> 2..n_p+2
+
+        mu = lut[maxabs]                                     
+
+        self.B_mus = {j: P[mu == j] for j in range(2, self.n_p + 3)}
+    
+    """
     def compute_lambda_V_nu_one(self):
         self.n_M_V = self.error_X.compute_n_M_V(self.error_M_V)    
         if 'B_mus' not in self.__dict__.keys():
@@ -78,7 +104,48 @@ class lambda_X:
                         (self.M_V * (self.bmin*2**(mu-2))**2)
         self.lambda_nu_one = lambda_nu_one  
         self.p_nu_one = p_nu_one
-    
+    """
+    def compute_lambda_V_nu_one(self):
+        self.n_M_V = self.error_X.compute_n_M_V(self.error_M_V)
+        if 'B_mus' not in self.__dict__:
+            self.compute_B_mus()
+
+        self.M_V = 2 ** int(np.asarray(self.n_M_V).item())
+        M_V = float(self.M_V)
+
+        bmin2 = float(self.bmin)**2
+        G_p = self.error_X.G_p
+        ceil = np.ceil
+
+        B = self.error_X.recip_bv
+
+        M = B@B.T
+
+        lambda_nu_one = 0
+        p_nu_one = 0
+        for mu in range(2, (self.n_p+2)):
+            nus = self.B_mus[mu]
+
+            pow4 = 4.0**(mu - 2)
+
+            P = np.asarray(nus, dtype=float)                
+            G2 = np.einsum('ni,ij,nj->n', P, M, P)          
+
+            mask = G2 > 0
+            if not np.any(mask):
+                continue
+            G2 = G2[mask]
+
+            pow4 = 4.0 ** (mu - 2)                           
+            A = (M_V * bmin2 * pow4) / G2
+            sum_ceilA = np.ceil(A).sum()
+
+            p_nu_one      += sum_ceilA / (M_V * pow4)
+            lambda_nu_one += sum_ceilA / (M_V * bmin2 * pow4)
+
+        self.lambda_nu_one = lambda_nu_one
+        self.p_nu_one = p_nu_one
+
     def compute_lambda_V_one(self):
         self.compute_lambda_V_nu_one()
         self.lambda_V_one = 2*np.pi*self.eta*(self.eta-1)*self.lambda_nu_one/self.Omega
@@ -144,7 +211,8 @@ class lambda_X_HGH(lambda_X):
         self.error_X = error_X2n_X_HGH(self.material, **kwargs)
         self.error_X.b_r = kwargs["b_r"]
         self.compute_lambda_loc_one = self.compute_lambda_loc_one_qrom
-        
+    
+    """
     def compute_lambda_loc_one_qrom(self):
         self.integral_loc = 0
         self.integral_loc_error = 0
@@ -160,6 +228,47 @@ class lambda_X_HGH(lambda_X):
         scalar = 4*np.pi*self.eta/self.Omega 
         self.n_Mloc = self.error_X.error2n(scalar * self.integral_loc_error * 2*np.pi*maxnaPa*(3*self.n_p+self.n_Ltype)/self.error_Mloc)
         self.lambda_loc = scalar * self.integral_loc
+    """
+    def compute_lambda_loc_one_qrom(self):
+        reps = np.asarray(self.atoms_rep, dtype=float)
+
+        # Vectorized Ps: assumes your Ps now accepts arrays.
+        # If atoms_rep are integers (typical), cast to int for exact ceil(log2) logic.
+        reps_int = reps.astype(np.int64)
+        Ps_rep = Ps(reps_int, self.b_r).astype(float)
+
+        maxnaPa = np.max(reps / Ps_rep)
+
+        # G norms array once
+        G = np.asarray(self.error_X.G_pnorms, dtype=float)
+        mask = G > 1e-7
+        G = G[mask]
+        invG2 = 1.0 / (G * G)
+
+        integral_loc = 0.0
+        integral_loc_error = 0.0
+
+        for rep, Ps_i, atom in zip(reps, Ps_rep, self.list_atoms):
+            I = self.PP_loc_params[atom]
+
+            # vector call: k_loc takes array G and returns array
+            k = np.abs(self.error_X.k_loc(G, I))          # (len(G),)
+
+            S = np.dot(k, invG2)                          # sum_G |k|/G^2
+            integral_loc_error += S                       # NOTE: no Ps or rep here
+            integral_loc += (rep / Ps_i) * S
+
+        self.integral_loc = integral_loc
+        self.integral_loc_error = integral_loc_error
+
+        scalar = 4.0 * np.pi * self.eta / self.Omega
+        self.n_Mloc = self.error_X.error2n(
+            scalar * integral_loc_error
+            * 2.0 * np.pi * maxnaPa
+            * (3 * self.n_p + self.n_Ltype)
+            / self.error_Mloc
+        )
+        self.lambda_loc = scalar * integral_loc
 
 
     def compute_lambda_NL(self): #HGH specific implementation
@@ -182,6 +291,7 @@ class lambda_X_HGH(lambda_X):
             rs, Bi_inv = I['rs'], I['Bi_inv']
             
             multipliers[0][atom] = (self.error_X.G_pnormsexps**(rs[0]**2)).sum()
+
             NL0[idx] = self.atoms_rep[idx] * rs[0]**3 * abs(Bi_inv[0]) * \
                 multipliers[0][atom]
             multipliers[1][atom] = []
