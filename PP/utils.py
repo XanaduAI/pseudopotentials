@@ -8,10 +8,42 @@ def Pr(n):
             1/((12*j+1)*np.log(2)):
             return j
 
-def Ps(n, br): 
-        theta = 2*np.pi/(2**br)*np.round((2**br)/(2*np.pi)*np.arcsin(np.sqrt(2**(np.ceil(np.log2(n)))/(4*n))))
-        braket = (1+(2-(4*n)/(2**np.ceil(np.log2(n))))*(np.sin(theta))**2)**2 + (np.sin(2*theta))**2
-        return n/(2**np.ceil(np.log2(n)))*braket
+def Ps(n, br):
+    """
+    Vectorized Ps.
+    n : scalar or array-like of positive integers
+    br: int
+    Returns: float (if scalar input) or np.ndarray (if array input)
+    """
+    n_arr = np.asarray(n, dtype=np.int64)
+    nf = n_arr.astype(np.float64)
+
+    # k = ceil(log2(n)) for integer n:
+    # k = 0 if n==1 else floor(log2(n-1))+1
+    x = n_arr - 1
+    k = np.where(x > 0, np.frexp(x.astype(np.float64))[1], 0).astype(np.int64)
+
+    pow2k = np.ldexp(1.0, k)  # 2**k as float, same shape as n
+
+    # phi = arcsin(sqrt(2^k/(4n)))
+    arg = pow2k / (4.0 * nf)
+    arg = np.clip(arg, 0.0, 1.0)
+    phi = np.arcsin(np.sqrt(arg))
+
+    # theta quantized to br bits: theta = step * round(phi/step)
+    step = (2.0 * np.pi) / (1 << int(br))
+    theta = step * np.rint(phi / step)
+
+    s = np.sin(theta)
+    s2 = np.sin(2.0 * theta)
+
+    t = 2.0 - (4.0 * nf) / pow2k
+    braket = (1.0 + t * (s * s))**2 + (s2 * s2)
+
+    out = (nf / pow2k) * braket
+
+    # Return a python float for scalar input, otherwise ndarray
+    return float(out) if out.shape == () else out
 
 def pauli_rotation_synthesis(epsilon_SS):
     result = 10 + 4*np.ceil(np.log2(1/epsilon_SS))
